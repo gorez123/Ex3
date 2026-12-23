@@ -1,55 +1,87 @@
-Ex3: Smart Elevator System (Destination Dispatch)
+# Ex3: End-to-End Smart Elevator System (Destination Dispatch)
 
-1. Optimization Problem Definition
+This repository implements a Destination Dispatch elevator study: a typed Python simulator, several allocation policies, a Tkinter visualizer, request generator, and ESP32 firmware.
 
-The goal of this system is to design an online (real-time) allocation algorithm for a multi-elevator Destination Dispatch (DD) system that minimizes the overall waiting and travel time for all passengers.
+## 1. Formal Problem Definition
 
-1.1 System Model
+Let `F` be `[F_min, F_max]`, `E={e_0,...,e_(k-1)}`, and calls `r_i=(t_i,s_i,d_i)`, with release time, source and destination `d_i != s_i`. Calls arrive online; at time `t_i` only calls with release time `<=t_i` are known.
 
-Building: Consists of floors in the range $[F_{\min}, F_{\max}]$ and a set of $k$ smart elevators:
+Decision variable: `a_i in E` for every call `r_i`.
 
+Let `p_i` be pickup time and `q_i` dropoff time. Waiting and total time are `w_i=p_i-t_i` and `T_i=q_i-t_i`.
 
-$$E = \{e_0, e_1, \dots, e_{k-1}\}$$
+Primary objective: `minimize sum_i(q_i-t_i)`.
 
-Elevator Properties: Each elevator $e_j$ is defined by its travel speed, maximum passenger capacity ($C_j$), and door open/close/stop times.
+Constraints include exactly one assignment per call; valid source/destination floors; floor boundaries; capacity; pickup before dropoff; and modeled movement/door timing.
 
-Online Requests: Passengers submit requests in real time as a sequence $R = \{r_1, r_2, \dots, r_n\}$, where each request is a tuple:
+This is an online combinatorial routing problem. A policy cannot know future calls and cannot guarantee a global offline optimum.
 
+## 2. High-Level Design
 
-$$r_i = (t_i, s_i, d_i)$$
+```text
++----------------------+  HTTP/BLE-agnostic interface  +--------------------+
+| Python PC simulator  | <----------------------------> | ESP32 DD engine    |
+| generator | Tkinter  |       WiFi REST / JSON        | SmartDD / route    |
++----------+-----------+                              +---------+----------+
+           |                                                    |
+           v                                                    v
++----------------------+       AllocationAlgorithm API  +--------------------+
+| models / Building    | <----------------------------> | HTTP /allocate     |
+| discrete-time engine |                                | JSON response      |
++----------------------+
+```
 
-$t_i$: Call timestamp (when the passenger requests the elevator).
+The PC can use FCFS, SCAN, or SmartDD directly. `ESP32RemoteAlgorithm` sends a snapshot to `/allocate`; if HTTP is unavailable it falls back to local SmartDD.
 
-$s_i$: Source floor (where the passenger is waiting).
+## 3. Low-Level Design
 
-$d_i$: Destination floor ($s_i \neq d_i$).
+- `src.models.Call(id,time,src,target,allocated_elevator_id=None,pickup_time=None,dropoff_time=None)`: request dataclass.
+- `Elevator(id,floor,speed,capacity,open_time,close_time,min_floor,max_floor)`: state, passengers, assigned calls, stops, `step(dt)`, `assign(call)`, `get_eta(target_floor)`, `load`.
+- `Building(min_floor,max_floor,elevators)`: validation and lookup.
+- `src.algorithms.AllocationAlgorithm`: `allocate(call,elevators,building)`.
+- `FCFSAlgorithm`: earliest estimated pickup ETA subject to capacity.
+- `SCANAlgorithm`: sweep-compatible stop selection.
+- `SmartDDAlgorithm`: marginal ETA, direction compatibility and stop grouping.
+- `ESP32RemoteAlgorithm`: POST snapshot, valid-ID response, SmartDD fallback.
+- `src.simulator.Simulator`: discrete-time allocation, call release, stopping, metrics and export.
 
-Note: Because the problem is online, at time $t_i$ the system has no knowledge of future requests ($t > t_i$).
+## 4. Build and Run
 
-1.2 Decision Variable
+Python 3.10+ is recommended.
 
-Upon receiving a new request $r_i$ at time $t_i$, the allocation engine (running on the ESP32 microcontroller) must immediately assign a single elevator to handle the call:
+```powershell
+cd C:\Users\Admin\Desktop\studies\programing\Ex3
+py -m venv .venv
+. .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+pip install pytest
 
+py generator/generate_requests.py --config config/building.json --scenario morning_rush --count 100 --seed 7 --output data/morning.csv
+py -m src.cli --config config/building.json --requests data/morning.csv --algorithm smartdd --output data/morning_smartdd.csv --stop-log data/morning_stops.csv
+py -m pytest
+py gui/elevator_gui.py --config config/building.json --requests data/morning.csv --algorithm smartdd
+```
 
-$$a(r_i) \in E$$
+CLI algorithms: `fcfs`, `scan`, `smartdd`, `esp32`.
 
-1.3 Objective Function
+## 5. Algorithms
 
-For each passenger $i$:
+**FCFS:** assigns to the elevator with smallest estimated pickup ETA among those with effective capacity.
 
-Waiting Time: $w_i = t_{\text{pickup}, i} - t_i$
+**SCAN:** favors an elevator already moving toward the call and compatible with its sweep direction, then ETA.
 
-Total System Time: $T_i = t_{\text{dropoff}, i} - t_i$ (from calling the elevator until arriving at the destination floor).
+**SmartDD:** estimates source and marginal route cost, penalizes opposite-direction detours, rewards compatibility/existing stops and chooses lowest cost.
 
-The objective is to minimize the total system time across all requests (or equivalently, the average time per passenger):
+Pending assignments are included in effective load, preventing over-allocation.
 
+## 6. Output
 
-$$\min \sum_{i=1}^{n} (t_{\text{dropoff}, i} - t_i)$$
+The request exporter writes input-shaped records plus `allocated_elevator_id,pickup_time,dropoff_time`. Stop events are written separately with `elevator_id,time,floor`.
 
-1.4 Constraints
+## 7. Conclusion
 
-Single Assignment: Each request $r_i$ is assigned to exactly one elevator $e_j \in E$.
+FCFS is predictable but ignores routes. SCAN reduces reversing in unidirectional traffic but can be poor in mixed streams. SmartDD normally matches or improves baselines in rush scenarios by using marginal ETA and stop grouping. Results depend on traffic, seed, capacity and physical timing.
 
-Capacity Limit: At any given time $t$, the number of passengers inside elevator $e_j$ must not exceed its maximum capacity $C_j$.
+## 8. ESP32
 
-Physical Feasibility: A passenger must be picked up at $s_i$ before being dropped off at $d_i$, and elevators move continuously along their scheduled route according to their physical speed and stop times.
+See [esp32/README.md](esp32/README.md). Firmware is `esp32/src/main.cpp` and PlatformIO configuration is `esp32/platformio.ini`.

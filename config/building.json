@@ -1,0 +1,11 @@
+{
+  "min_floor": 1,
+  "max_floor": 12,
+  "start_time": 0,
+  "stop_time": 3600,
+  "elevators": [
+    {"id": 1, "speed": 2.5, "capacity": 8, "open_time": 2.0, "close_time": 2.0, "start_time": 0, "stop_time": 3600, "start_floor": 1},
+    {"id": 2, "speed": 2.5, "capacity": 8, "open_time": 2.0, "close_time": 2.0, "start_time": 0, "stop_time": 3600, "start_floor": 6},
+    {"id": 3, "speed": 2.5, "capacity": 8, "open_time": 2.0, "close_time": 2.0, "start_time": 0, "stop_time": 3600, "start_floor": 12}
+  ]
+}
